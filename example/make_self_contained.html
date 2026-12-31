@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en-GB">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width" />
+		<title>Self-contained player creation</title>
+		<script>
+			// Create JavaScript code which contains
+			// the cowbell player program,
+			// the format-specific music decoder scripts,
+			// the music file embedded in hexadecimal
+			// and code which sets up the HTML including the player
+			//
+			// Formats which don't work yet:
+			// SNDH: it needs embedding the libpsgplay.wasm
+			// SAP: it fails with "ASAPFormatException: Filename has no extension"
+			// OpenMPT: it needs libopenmpt.js and the wasm file, and could be
+			//    unnecessarily large if it is not compiled to support the
+			//    single needed format
+			//
+			// format (String): The music format, e.g. PSY
+			// music (Uint8Array): The music uploaded by the user
+			// Returns String: JavaScript code
+			async function create_js(format, music) {
+				let scriptsURLs, playerCode;
+				if (format == "PSY") {
+					scriptsURLs = ["../dist/cowbell/ay_chip.min.js"];
+					playerCode = 'const player = new Cowbell.Player.PSG({ayFrequency: 2000000, ayMode:"YM"});';
+				} else if (format == "PSG") {
+					scriptsURLs = ["../dist/cowbell/ay_chip.min.js"];
+					playerCode = 'const player = new Cowbell.Player.PSG();';
+				} else if (format == "SNDH") {
+					scriptsURLs = ["../dist/cowbell/psgplay.min.js"];
+					playerCode = 'const player = new Cowbell.Player.PSGPlay();';
+				} else if (format == "STC") {
+					scriptsURLs = ["../dist/cowbell/ay_chip.min.js", "../dist/cowbell/zx.min.js"];
+					playerCode = 'const player = new Cowbell.Player.ZXSTC({stereoMode: "acb"});';
+				} else if (format == "PT3") {
+					scriptsURLs = ["../dist/cowbell/ay_chip.min.js", "../dist/cowbell/zx.min.js"];
+					playerCode = 'const player = new Cowbell.Player.ZXPT3({stereoMode: "acb"});';
+				} else if (format == "SQT") {
+					scriptsURLs = ["../dist/cowbell/ay_chip.min.js", "../dist/cowbell/zx.min.js"];
+					playerCode = 'const player = new Cowbell.Player.ZXSQT({stereoMode: "acb"});';
+				} else if (format == "VTX") {
+					scriptsURLs = ["../dist/cowbell/ay_chip.min.js", "../dist/cowbell/vtx.min.js"];
+					playerCode = 'const player = new Cowbell.Player.VTX();';
+				} else if (format == "SID") {
+					scriptsURLs = ["../dist/cowbell/jssid.min.js"];
+					playerCode = 'const player = new Cowbell.Player.JSSID();';
+				} else if (format == "Audio") {
+					scriptsURLs = [];
+					playerCode = 'const player = new Cowbell.Player.Audio();';
+				} else {
+					alert(`not implemented format: ${format}`);
+				}
+				scriptsURLs.unshift("../dist/cowbell/cowbell.min.js");
+				const scriptsConcat = (await Promise.all(scriptsURLs.map(u => fetch(u).then(r => r.text())))).join("");
+				// Embed the music in hexadecimal and not base64 to increase
+				// compressibility if the input wasn't already compressed
+				const musicCode = 'const musicURL = `data:application/octet-stream;base64,${Uint8Array.fromHex("'
+					+ music.toHex()
+					+ '").toBase64()}`;';
+				// We clear the HTML with document.body.replaceChildren() since
+				// for some reason the browser sometimes renders the compressed
+				// bytes.
+				const mainCode = `
+					const elem = document.createElement("div");
+					elem.style = "position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);";
+					document.body.replaceChildren();
+					document.body.append(elem);
+					(new Cowbell.UI.Roundel(elem)).open(new player.Track(musicURL));
+					`;
+				return `${scriptsConcat}${musicCode}${playerCode}${mainCode}`;
+			}
+
+			// Create a webpage which is a SVG, which decompresses and executes
+			// JavaScript when the browser loads it
+			//
+			// jsCode (Uint8Array): JavaScript code which is executed when the
+			//    page loads
+			// Returns Uint8Array: The SVG page
+			async function create_page(jsCode) {
+				const head = new TextEncoder().encode(`<svg onload="fetch\`\`.then(t=>t.blob()).then(t=>new Response(t.slice(155).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()).then(eval)">`);
+				const compressedJS = new Uint8Array(await new Response(new Blob([jsCode]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+				const page = new Uint8Array(head.length + compressedJS.length);
+				page.set(head);
+				page.set(compressedJS, head.length);
+				return page;
+			}
+
+			// Make the browser download a file
+			//
+			// data (Uint8Array): File content
+			// filename (String): File name
+			function start_download(data, filename) {
+				const a = document.createElement("a");
+				a.download = filename;
+				a.href = URL.createObjectURL(new Blob([data]));
+				a.click();
+				setTimeout(() => URL.revokeObjectURL(a.href), 9999);
+			}
+
+			function go() {
+				const selector = document.getElementById("format-select");
+				selector.value = "";
+				let format;
+				selector.onchange = function() {
+					format = selector.value;
+				}
+
+				const fileInput = document.getElementById("music-file-input");
+				fileInput.onchange = async function(e) {
+					const file = fileInput.files[0];
+					if (!file) {
+						alert("Missing file");
+						return;
+					}
+
+					if (!format) {
+						alert("No audio format selected");
+						return;
+					}
+
+					console.log("Creating self-contained page");
+					const music = new Uint8Array(await file.arrayBuffer());
+					const page = await create_js(format, music)
+						.then(js_code => create_page(js_code));
+					start_download(page, `${file.name}.html`);
+				};
+			};
+		</script>
+	</head>
+	<body onload="go()">
+		<h1>Self-contained player creation</h1>
+		<span>Music format: </span>
+		<select id="format-select">
+			<option value="">Select the format...</option>
+			<option value="PSY">Programmable Sound Generator Atari ST (PSY)</option>
+			<option value="PSG">Programmable Sound Generator ZX Spectrum (PSG)</option>
+			<option value="STC">Sound Tracker v1.x Compiled (STC)</option>
+			<option value="PT3">Pro Tracker v3.x (PT3)</option>
+			<option value="SQT">SQ-Tracker Compiled (SQT)</option>
+			<option value="VTX">VTX</option>
+			<option value="SID">Sound Interface Device (SID)</option>
+			<option value="Audio">Supported by browser</option>
+		</select>
+		<br/>
+		<span>File to convert: </span>
+		<input type="file" id="music-file-input"/>
+	</body>
+</html>
